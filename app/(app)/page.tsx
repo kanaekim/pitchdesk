@@ -2,6 +2,7 @@ import Link from "next/link";
 import { db, getSettings } from "@/lib/db";
 import { gmailAccount } from "@/lib/gmail";
 import { sentToday } from "@/lib/pipeline";
+import { loadFollowupEvents, summarize } from "@/lib/followups";
 import { runNowAction, togglePauseAction } from "../actions";
 import { SubmitButton } from "@/components/SubmitButton";
 import { Badge, Flash, PageHeader, fmtRelative } from "@/components/ui";
@@ -28,7 +29,10 @@ async function load() {
   const activity = await db()`
     select a.*, sh.title from activity a left join shows sh on sh.id = a.show_id
     order by a.created_at desc limit 15`;
-  return { s, gmail, today, byStatus, totals, activity };
+  const followups = await loadFollowupEvents(s)
+    .then((ev) => summarize(ev, s.timezone))
+    .catch(() => null);
+  return { s, gmail, today, byStatus, totals, activity, followups };
 }
 
 export default async function Dashboard({ searchParams }: { searchParams: Promise<{ msg?: string }> }) {
@@ -42,7 +46,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
       </>
     );
   }
-  const { s, gmail, today, byStatus, totals, activity } = data;
+  const { s, gmail, today, byStatus, totals, activity, followups } = data;
 
   const contacted = totals.contacted as number;
   const replyRate = contacted ? Math.round(((totals.replied as number) / contacted) * 100) : 0;
@@ -94,6 +98,26 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
           </div>
         ))}
       </div>
+
+      {followups && (
+        <Link href="/followups" className="card mt-3 flex flex-wrap items-center justify-between gap-3 px-5 py-4 hover:border-accent/40">
+          <div>
+            <div className="text-xs uppercase tracking-wide text-muted">Follow-ups</div>
+            <div className="mt-1 flex flex-wrap gap-x-6 gap-y-1 text-sm">
+              <span>
+                <span className="font-serif text-2xl">{followups.due}</span> due now
+              </span>
+              <span>
+                <span className="font-serif text-2xl">{followups.review}</span> awaiting review
+              </span>
+              <span>
+                <span className="font-serif text-2xl">{followups.thisWeek}</span> in the next 7 days
+              </span>
+            </div>
+          </div>
+          <span className="text-sm font-medium text-accent">Open schedule →</span>
+        </Link>
+      )}
 
       <div className="mt-6 grid gap-6 md:grid-cols-5">
         <section className="card p-5 md:col-span-2">

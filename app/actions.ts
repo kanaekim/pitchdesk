@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { db, getSettings, json, logActivity, setShowStatus, SHOW_STATUSES, type ShowStatus } from "@/lib/db";
 import { SESSION_COOKIE, sessionToken } from "@/lib/auth";
-import { addShow, approvePitch, cancelPending, draftForShow, runDiscovery, runTick } from "@/lib/pipeline";
+import { addShow, approvePitch, cancelPending, draftFollowupNow, draftForShow, runDiscovery, runTick } from "@/lib/pipeline";
 import { createDraftReply, disconnectGmail } from "@/lib/gmail";
 import { getSearch, runSmartSearch } from "@/lib/smart";
 import { enrichShow } from "@/lib/enrich";
@@ -160,6 +160,17 @@ export async function unapproveAction(fd: FormData) {
   if (rows.length && rows[0].step === 0) await setShowStatus(rows[0].show_id as number, "drafted");
   revalidatePath("/", "layout");
   back(str(fd, "returnTo") || "/queue", "Moved back to drafts.");
+}
+
+export async function draftFollowupNowAction(fd: FormData) {
+  let msg: string;
+  try {
+    msg = await draftFollowupNow(num(fd, "showId"));
+  } catch (e) {
+    msg = `Could not draft: ${(e as Error).message}`;
+  }
+  revalidatePath("/", "layout");
+  back(str(fd, "returnTo") || "/followups", msg);
 }
 
 // ---------- show detail ----------
