@@ -46,6 +46,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
           <NavItem href="/queue" label="Approval queue" count={c.queue} />
           <NavItem href="/pipeline" label="Pipeline" />
           <NavItem href="/followups" label="Follow-ups" />
+          <NavItem href="/messaging" label="Messaging" />
           <NavItem href="/inbox" label="Inbox" count={c.inbox} />
           <NavItem href="/settings" label="Settings" />
         </nav>

@@ -3,13 +3,14 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { db, getSettings, json, logActivity, setShowStatus, SHOW_STATUSES, type ShowStatus } from "@/lib/db";
+import { db, ensureMessagingColumns, getSettings, json, logActivity, setShowStatus, SHOW_STATUSES, type ShowStatus } from "@/lib/db";
 import { SESSION_COOKIE, sessionToken } from "@/lib/auth";
-import { addShow, approvePitch, cancelPending, draftFollowupNow, draftForShow, runDiscovery, runTick } from "@/lib/pipeline";
+import { addShow, approvePitch, cancelPending, draftFollowupNow, draftForShow, rewriteFollowupDraft, runDiscovery, runTick } from "@/lib/pipeline";
 import { createDraftReply, disconnectGmail } from "@/lib/gmail";
 import { getSearch, runSmartSearch } from "@/lib/smart";
 import { enrichShow } from "@/lib/enrich";
 import { verifyEmail } from "@/lib/podcasts";
+import { DEFAULT_FOLLOWUP1_RULES, DEFAULT_FOLLOWUP2_RULES, DEFAULT_PITCH_RULES } from "@/lib/ai";
 
 function num(fd: FormData, key: string) {
   const v = Number(fd.get(key));
@@ -171,6 +172,45 @@ export async function draftFollowupNowAction(fd: FormData) {
   }
   revalidatePath("/", "layout");
   back(str(fd, "returnTo") || "/followups", msg);
+}
+
+export async function rewriteFollowupAction(fd: FormData) {
+  let msg = "Follow-up rewritten.";
+  try {
+    await rewriteFollowupDraft(num(fd, "pitchId"));
+  } catch (e) {
+    msg = `Could not rewrite: ${(e as Error).message}`;
+  }
+  revalidatePath("/", "layout");
+  back(str(fd, "returnTo") || "/queue", msg);
+}
+
+// ---------- messaging ----------
+
+// A field left at its default is stored as "" so future improvements to the defaults still apply.
+function ruleValue(fd: FormData, key: string, fallback: string) {
+  const v = str(fd, key).replace(/\r\n/g, "\n").trim();
+  return v === fallback.trim() ? "" : v;
+}
+
+export async function saveMessagingAction(fd: FormData) {
+  await ensureMessagingColumns();
+  await db()`
+    update settings set
+      pitch_rules = ${ruleValue(fd, "pitch_rules", DEFAULT_PITCH_RULES)},
+      followup1_rules = ${ruleValue(fd, "followup1_rules", DEFAULT_FOLLOWUP1_RULES)},
+      followup2_rules = ${ruleValue(fd, "followup2_rules", DEFAULT_FOLLOWUP2_RULES)},
+      updated_at = now()
+    where id = 1`;
+  revalidatePath("/", "layout");
+  back("/messaging", "Messaging saved. New drafts will follow these rules; existing drafts are unchanged.");
+}
+
+export async function resetMessagingAction() {
+  await ensureMessagingColumns();
+  await db()`update settings set pitch_rules = '', followup1_rules = '', followup2_rules = '', updated_at = now() where id = 1`;
+  revalidatePath("/", "layout");
+  back("/messaging", "Messaging reset to the defaults.");
 }
 
 // ---------- show detail ----------

@@ -1,5 +1,7 @@
-import { db, fromJson, type Episode } from "@/lib/db";
-import { approveAction, regenerateAction, saveDraftAction, skipShowAction, unapproveAction } from "../../actions";
+import Link from "next/link";
+import { db, fromJson, getSettings, type Episode } from "@/lib/db";
+import { unknownFigures, profileReference } from "@/lib/factcheck";
+import { approveAction, regenerateAction, rewriteFollowupAction, saveDraftAction, skipShowAction, unapproveAction } from "../../actions";
 import { SubmitButton } from "@/components/SubmitButton";
 import { HostProfile, type HostProfileData } from "@/components/HostProfile";
 import { Empty, Flash, FitScore, PageHeader, ShowLink, fmtDate } from "@/components/ui";
@@ -8,8 +10,10 @@ export const maxDuration = 120;
 
 export default async function QueuePage({ searchParams }: { searchParams: Promise<{ msg?: string }> }) {
   const { msg } = await searchParams;
+  const s = await getSettings();
+  const reference = profileReference(s);
   const drafts = await db()`
-    select p.*, sh.title, sh.author, sh.host_email, sh.email_status, sh.fit_score, sh.fit_reason, sh.latest_episodes, sh.image_url,
+    select p.*, sh.description as show_description, sh.title, sh.author, sh.host_email, sh.email_status, sh.fit_score, sh.fit_reason, sh.latest_episodes, sh.image_url,
       to_jsonb(sh)->>'host_name' as host_name, to_jsonb(sh)->>'host_title' as host_title,
       to_jsonb(sh)->>'host_company' as host_company, to_jsonb(sh)->>'host_location' as host_location,
       to_jsonb(sh)->>'host_bio' as host_bio, to_jsonb(sh)->>'host_linkedin' as host_linkedin,
@@ -28,7 +32,11 @@ export default async function QueuePage({ searchParams }: { searchParams: Promis
       <PageHeader
         title="Approval queue"
         subtitle="Nothing sends until it's approved here. Edit freely; the signature is already included."
-      />
+      >
+        <Link href="/messaging" className="btn">
+          See messaging rules
+        </Link>
+      </PageHeader>
       <Flash msg={msg} />
 
       {drafts.length === 0 ? (
@@ -37,6 +45,9 @@ export default async function QueuePage({ searchParams }: { searchParams: Promis
         <ul className="space-y-5">
           {drafts.map((d) => {
             const eps = fromJson<Episode[]>(d.latest_episodes, []);
+            // Figures in the draft that aren't in Kathy's profile or the show's own text.
+            const showText = [d.title, d.show_description, ...eps.flatMap((e) => [e.title, e.description])].join("\n");
+            const oddFigures = unknownFigures(`${d.subject as string}\n${d.body as string}`, `${reference}\n${showText}`);
             return (
               <li key={d.id as number} className="card p-5">
                 <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
@@ -77,15 +88,26 @@ export default async function QueuePage({ searchParams }: { searchParams: Promis
                         Approve & queue
                       </SubmitButton>
                       <SubmitButton formAction={saveDraftAction}>Save edits</SubmitButton>
-                      {(d.step as number) === 0 && (
-                        <SubmitButton formAction={regenerateAction} pendingText="Rewriting…">
-                          Rewrite
-                        </SubmitButton>
-                      )}
+                      <SubmitButton
+                        formAction={(d.step as number) === 0 ? regenerateAction : rewriteFollowupAction}
+                        pendingText="Rewriting…"
+                      >
+                        Rewrite
+                      </SubmitButton>
                       <SubmitButton className="btn-danger" formAction={skipShowAction}>
                         Skip show
                       </SubmitButton>
                     </div>
+                    {oddFigures.length > 0 && (
+                      <p className="mt-3 rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-xs text-warn">
+                        Check these numbers. They aren&apos;t in Kathy&apos;s current profile: <strong>{oddFigures.join(", ")}</strong>.
+                      </p>
+                    )}
+                    {(d.body as string).trim().split(/\s+/).length < 8 && (
+                      <p className="mt-3 rounded-lg border border-bad/30 bg-bad-soft px-3 py-2 text-xs text-bad">
+                        This draft looks empty. Click Rewrite, or write it yourself before approving.
+                      </p>
+                    )}
                     {d.episode_ref ? (
                       <p className="mt-2 text-xs text-muted">References episode: “{d.episode_ref as string}”. Check it fits.</p>
                     ) : null}
