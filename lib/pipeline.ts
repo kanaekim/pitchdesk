@@ -297,6 +297,22 @@ async function createFollowupDraft(
   return status;
 }
 
+/** Rewrite the text of a follow-up draft that is waiting in the queue. */
+export async function rewriteFollowupDraft(pitchId: number): Promise<void> {
+  const rows = await db()`select show_id, step from pitches where id = ${pitchId} and status = 'draft' and step > 0`;
+  if (!rows.length) throw new Error("That follow-up isn't waiting for review anymore.");
+  const showId = rows[0].show_id as number;
+  const step = rows[0].step as number;
+  const s = await getSettings();
+  const show = await getShow(showId);
+  const first = (await db()`select * from pitches where show_id = ${showId} and status = 'sent' and step = 0 order by sent_at desc limit 1`) as unknown as Pitch[];
+  if (!first.length) throw new Error("The original pitch for this show wasn't found.");
+  const text = await draftFollowup(s, show, first[0].body, step);
+  const body = `${text}\n\n${firstName(s.guest_name)}`;
+  await db()`update pitches set body = ${body} where id = ${pitchId} and status = 'draft'`;
+  await logActivity(showId, "drafted", `Follow-up ${step} rewritten`);
+}
+
 /** Manual "Draft now" from the Follow-ups page. Always lands in the queue for review. */
 export async function draftFollowupNow(showId: number): Promise<string> {
   const s = await getSettings();

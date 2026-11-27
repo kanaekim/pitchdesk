@@ -85,6 +85,10 @@ export interface Settings {
   followup1_days: number;
   followup2_days: number;
   auto_approve_followups: boolean;
+  /** Editable writing rules. Empty string means "use the built-in default" (see lib/ai.ts). */
+  pitch_rules: string;
+  followup1_rules: string;
+  followup2_rules: string;
   min_fit_score: number;
   sending_paused: boolean;
   slack_webhook_url: string;
@@ -170,7 +174,20 @@ export interface Reply {
   created_at: Date;
 }
 
+let messagingMigrated = false;
+/** Adds the editable-messaging columns to existing databases (safe to run repeatedly). */
+export async function ensureMessagingColumns() {
+  if (messagingMigrated) return;
+  await db().unsafe(`
+    alter table settings add column if not exists pitch_rules text not null default '';
+    alter table settings add column if not exists followup1_rules text not null default '';
+    alter table settings add column if not exists followup2_rules text not null default '';
+  `);
+  messagingMigrated = true;
+}
+
 export async function getSettings(): Promise<Settings> {
+  await ensureMessagingColumns();
   const rows = await db()`select * from settings where id = 1`;
   if (!rows.length) throw new Error("Settings missing. Run `npm run db:setup` first.");
   const s = rows[0] as unknown as Settings;

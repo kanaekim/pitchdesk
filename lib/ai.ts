@@ -19,12 +19,20 @@ export async function claude(system: string, user: string, maxTokens = 1200): Pr
       messages: [{ role: "user", content: user }],
     }),
   });
-  const json = (await res.json()) as { content?: { type: string; text?: string }[]; error?: { message?: string } };
+  const json = (await res.json()) as {
+    content?: { type: string; text?: string }[];
+    stop_reason?: string;
+    error?: { message?: string };
+  };
   if (!res.ok) throw new Error(`Claude API: ${json.error?.message ?? res.status}`);
-  return (json.content ?? [])
+  const text = (json.content ?? [])
     .filter((c) => c.type === "text")
     .map((c) => c.text ?? "")
-    .join("");
+    .join("")
+    .trim();
+  if (json.stop_reason === "max_tokens") throw new Error("Claude's answer was cut off. Try again.");
+  if (!text) throw new Error("Claude returned an empty answer. Nothing was saved. Try again.");
+  return text;
 }
 
 export function parseJson<T>(text: string): T {
@@ -126,7 +134,7 @@ export async function claudeJson<T>(
   }
 }
 
-function profileBlock(s: Settings) {
+export function profileBlock(s: Settings) {
   return `GUEST: ${s.guest_name}
 
 OFFER / WHO THE GUEST IS:
@@ -162,6 +170,52 @@ RECENT EPISODES:
 ${episodesBlock(show.latest_episodes ?? [])}`;
 }
 
+// ---------- writing rules (editable on the Messaging page) ----------
+
+export const PITCH_INTRO = `You write cold guest pitches to podcast hosts on behalf of the guest, in the guest's own first-person voice. The email is sent from the guest's personal inbox, so it must read like the guest wrote it to one host.`;
+
+export const DEFAULT_PITCH_RULES = `- 80 to 130 words in the body. Plain text. No bullet points, no links, no bold, no emojis.
+- Open with the host's show, not with the guest. If a recent episode is relevant, reference it by its real title and what it was about, based only on the description given. Never claim to have listened ("I loved", "I just listened"). Say things like "your episode on X" instead.
+- Connect that episode or the show's focus to one specific topic the guest can cover.
+- Use one or two proof points from the PROOF list. Never invent facts or numbers.
+- End with the ask exactly as described. Reply only. No calendar link, no "hop on a call".
+- Match the VOICE. No flattery, no "I hope this email finds you well", no "I'd love to".
+- Subject: pick the best fit from the subject line list, or write one in the same style (lowercase, under 8 words). Replace {{podcast}} with the show name.
+- Do not include a signature; it is added automatically.
+- If the HOST name is known, greet them by first name ("Hi Rachel,"). Otherwise use the first name from FEED AUTHOR only if it is clearly a person. Otherwise use "Hi there,".`;
+
+export const FOLLOWUP_INTRO = `You write a short follow-up to a podcast guest pitch that got no reply. It is sent as a reply in the same email thread, in the guest's first-person voice.`;
+
+export const DEFAULT_FOLLOWUP1_RULES = `- 25 to 50 words.
+- Add one new, specific angle or proof point that was not in the original pitch.
+- Plain text. No links, no signature.
+- No guilt-tripping. No "just bumping this", no "circling back".`;
+
+export const DEFAULT_FOLLOWUP2_RULES = `- 15 to 35 words.
+- A polite last note that closes the loop and makes it easy to say no.
+- Plain text. No links, no signature.
+- No guilt-tripping. No "just bumping this", no "circling back".`;
+
+export function pitchRules(s: Pick<Settings, "pitch_rules">) {
+  return s.pitch_rules?.trim() || DEFAULT_PITCH_RULES;
+}
+
+export function followupRules(s: Pick<Settings, "followup1_rules" | "followup2_rules">, step: number) {
+  return step === 1
+    ? s.followup1_rules?.trim() || DEFAULT_FOLLOWUP1_RULES
+    : s.followup2_rules?.trim() || DEFAULT_FOLLOWUP2_RULES;
+}
+
+/** The exact instructions Claude receives for a first pitch. */
+export function pitchSystemPrompt(s: Pick<Settings, "pitch_rules">) {
+  return `${PITCH_INTRO}\n\nRules:\n${pitchRules(s)}\n\nReturn subject, body, and episode_ref (the exact episode title you referenced, or null).`;
+}
+
+/** The exact instructions Claude receives for follow-up 1 or 2. */
+export function followupSystemPrompt(s: Pick<Settings, "followup1_rules" | "followup2_rules">, step: number) {
+  return `${FOLLOWUP_INTRO}\n\nRules:\n${followupRules(s, step)}\n- Match the VOICE.\n\nReturn only the body text.`;
+}
+
 export async function scoreFit(s: Settings, show: Show): Promise<{ score: number; reason: string }> {
   const r = await claudeJson<{ score: number; reason: string }>(
     `You qualify podcasts for a guest booking campaign. Be strict. A good fit has an audience of CEOs, founders, executives, board members or business owners, regularly interviews outside guests, and would plausibly book this guest. Shows that are solo-host only, hobby, entertainment, or unrelated niches score low. Give a score from 0 to 100 and a one-sentence reason.`,
@@ -182,20 +236,7 @@ export async function draftPitch(
 ): Promise<{ subject: string; body: string; episode_ref: string | null }> {
   const subjects = s.subject_lines.length ? s.subject_lines.map((x) => `- ${x}`).join("\n") : "(none provided)";
   const r = await claudeJson<{ subject: string; body: string; episode_ref: string | null }>(
-    `You write cold guest pitches to podcast hosts on behalf of the guest, in the guest's own first-person voice. The email is sent from the guest's personal inbox, so it must read like the guest wrote it to one host.
-
-Rules:
-- 80 to 130 words in the body. Plain text. No bullet points, no links, no bold, no emojis.
-- Open with the host's show, not with the guest. If a recent episode is relevant, reference it by its real title and what it was about, based only on the description given. Never claim to have listened ("I loved", "I just listened"). Say things like "your episode on X" instead.
-- Connect that episode or the show's focus to one specific topic the guest can cover.
-- Use one or two proof points from the PROOF list. Never invent facts or numbers.
-- End with the ask exactly as described. Reply only. No calendar link, no "hop on a call".
-- Match the VOICE. No flattery, no "I hope this email finds you well", no "I'd love to".
-- Subject: pick the best fit from the subject line list, or write one in the same style (lowercase, under 8 words). Replace {{podcast}} with the show name.
-- Do not include a signature; it is added automatically.
-- If the HOST name is known, greet them by first name ("Hi Rachel,"). Otherwise use the first name from FEED AUTHOR only if it is clearly a person. Otherwise use "Hi there,".
-
-Return subject, body, and episode_ref (the exact episode title you referenced, or null).`,
+    pitchSystemPrompt(s),
     `${profileBlock(s)}\n\nSUBJECT LINES TO CHOOSE FROM:\n${subjects}\n\n---\n\n${showBlock(show)}`,
     {
       type: "object",
@@ -208,22 +249,28 @@ Return subject, body, and episode_ref (the exact episode title you referenced, o
     },
     1500,
   );
+  const body = String(r.body ?? "").trim();
+  if (body.split(/\s+/).filter(Boolean).length < 25) {
+    throw new Error("Claude returned an empty or too-short pitch. Nothing was saved. Try again.");
+  }
   return {
     subject: String(r.subject ?? "").replace(/\{\{podcast\}\}/gi, show.title),
-    body: String(r.body ?? "").trim(),
+    body,
     episode_ref: r.episode_ref ? String(r.episode_ref) : null,
   };
 }
 
 export async function draftFollowup(s: Settings, show: Show, original: string, step: number): Promise<string> {
   const text = await claude(
-    `You write a short follow-up to a podcast guest pitch that got no reply. It is sent as a reply in the same email thread, in the guest's first-person voice.
-Rules: ${step === 1 ? "25 to 50 words. Add one new, specific angle or proof point not in the original." : "15 to 35 words. A polite last note that closes the loop and makes it easy to say no."}
-Plain text, no links, no signature, no guilt-tripping, no "just bumping this", no "circling back". Match the VOICE. Return only the body text.`,
+    followupSystemPrompt(s, step),
     `${profileBlock(s)}\n\n---\n\n${showBlock(show)}\n\n---\n\nORIGINAL PITCH:\n${original}`,
-    400,
+    1000,
   );
-  return text.trim().replace(/^"|"$/g, "");
+  const clean = text.trim().replace(/^"|"$/g, "").trim();
+  if (clean.split(/\s+/).filter(Boolean).length < 5) {
+    throw new Error("Claude returned an empty or too-short follow-up. Nothing was saved. Try again.");
+  }
+  return clean;
 }
 
 export async function classifyReply(
