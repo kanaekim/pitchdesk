@@ -281,6 +281,37 @@ export async function runSender(): Promise<string[]> {
 
 // ---------- sequences ----------
 
+async function createFollowupDraft(
+  s: Settings,
+  show: Show,
+  firstPitch: Pitch,
+  nextStep: number,
+  status: "draft" | "approved",
+): Promise<"draft" | "approved"> {
+  const text = await draftFollowup(s, show, firstPitch.body, nextStep);
+  const body = `${text}\n\n${firstName(s.guest_name)}`;
+  await db()`
+    insert into pitches (show_id, step, subject, body, status, send_after)
+    values (${show.id}, ${nextStep}, ${firstPitch.subject}, ${body}, ${status}, ${status === "approved" ? new Date() : null})`;
+  await logActivity(show.id, "drafted", `Follow-up ${nextStep} ${status === "approved" ? "queued" : "drafted for review"}`);
+  return status;
+}
+
+/** Manual "Draft now" from the Follow-ups page. Always lands in the queue for review. */
+export async function draftFollowupNow(showId: number): Promise<string> {
+  const s = await getSettings();
+  const show = await getShow(showId);
+  if (show.status !== "contacted") throw new Error("This show isn't in an active follow-up sequence.");
+  const pending = await db()`select 1 from pitches where show_id = ${showId} and status in ('draft','approved')`;
+  if (pending.length) throw new Error("A draft is already waiting in the Approval queue.");
+  const sent = (await db()`select * from pitches where show_id = ${showId} and status = 'sent' order by step`) as unknown as Pitch[];
+  if (!sent.length) throw new Error("No pitch has been sent to this show yet.");
+  const nextStep = sent[sent.length - 1].step + 1;
+  if (nextStep > 2) throw new Error("Both follow-ups have already been sent.");
+  await createFollowupDraft(s, show, sent[0], nextStep, "draft");
+  return `Follow-up ${nextStep} drafted. Review it in the Approval queue.`;
+}
+
 export async function runSequences(maxDrafts = 5): Promise<string[]> {
   const log: string[] = [];
   const s = await getSettings();
@@ -308,13 +339,7 @@ export async function runSequences(maxDrafts = 5): Promise<string[]> {
     }
     if (drafted >= maxDrafts) break;
     try {
-      const text = await draftFollowup(s, show, sent[0].body, nextStep);
-      const body = `${text}\n\n${firstName(s.guest_name)}`;
-      const status = s.auto_approve_followups ? "approved" : "draft";
-      await db()`
-        insert into pitches (show_id, step, subject, body, status, send_after)
-        values (${show.id}, ${nextStep}, ${sent[0].subject}, ${body}, ${status}, ${status === "approved" ? new Date() : null})`;
-      await logActivity(show.id, "drafted", `Follow-up ${nextStep} ${status === "approved" ? "queued" : "drafted for review"}`);
+      const status = await createFollowupDraft(s, show, sent[0], nextStep, s.auto_approve_followups ? "approved" : "draft");
       log.push(`${show.title}: follow-up ${nextStep} ${status}`);
       drafted++;
     } catch (err) {
